@@ -11,11 +11,8 @@ import {
   type BookingStatus,
 } from "~/api/bookings";
 import { supabase } from "~/lib/supabase";
-import {
-  buildBookingAgreementFileName,
-  buildBookingAgreementHtml,
-  downloadBookingAgreement,
-} from "~/lib/booking-agreement";
+import { AgreementPanel } from "~/features/bookings/agreement-panel";
+import { RefundPanel } from "~/features/refunds/refund-panel";
 import { Loader } from "~/components/shared/Loader";
 import {
   Card,
@@ -687,15 +684,6 @@ export default function BookingDetailPage() {
   const bookingEvents = rawEvents.length > 0 ? rawEvents : fallbackEvents;
 
   const handoverDetails = (handoverData as any) ?? null;
-  const canDownloadAgreement =
-    currentStatus === "ongoing" &&
-    !!handoverDetails?.created_at &&
-    handoverDetails?.start_odometer_km !== null &&
-    handoverDetails?.start_odometer_km !== undefined &&
-    String(handoverDetails.start_odometer_km).trim() !== "" &&
-    Number.isFinite(Number(handoverDetails.start_odometer_km)) &&
-    Number(handoverDetails.start_odometer_km) >= 0 &&
-    !!handoverDetails?.handover_proof_url;
   const returnDetails = (returnData as any) ?? null;
   const disputes: any[] = Array.isArray(disputesData) ? disputesData : [];
 
@@ -705,17 +693,21 @@ export default function BookingDetailPage() {
   const distanceTravelled = hasDistance
     ? returnDetails.end_odometer_km - handoverDetails.start_odometer_km
     : null;
+  // Unlimited-km bookings paid upfront, so they never owe extra distance.
+  const isUnlimitedKm = booking.km_package === "unlimited";
   const includedKm =
     (Number(booking.total_hours ?? 0) / 24) * INCLUDED_KM_PER_24_HOURS;
-  const extraDistanceKm = Math.max(
-    0,
-    Number(distanceTravelled ?? 0) - includedKm,
-  );
+  const extraDistanceKm = isUnlimitedKm
+    ? 0
+    : Math.max(0, Number(distanceTravelled ?? 0) - includedKm);
   const extraFare = extraDistanceKm * EXTRA_KM_RATE;
   const hostExtraShare = extraFare * 0.5;
+  // Trip Protection and platform fees are Velorent's revenue, not the host's.
   const hostBaseShare =
     Number(booking.total_amount ?? 0) -
     Number(booking.deposit_amount ?? 0) -
+    Number(booking.trip_protection_fee ?? 0) -
+    Number(booking.platform_fee ?? 0) -
     Number(booking.commission_amount ?? 0);
 
   const scheduledReturnTime = new Date(booking.end_time).getTime();
@@ -1133,49 +1125,11 @@ export default function BookingDetailPage() {
             </Card>
           )}
 
-          {canDownloadAgreement && (
-            <Button
-              className="w-full"
-              onClick={() => {
-                try {
-                  const html = buildBookingAgreementHtml({
-                    booking,
-                    customer: {
-                      name: customer?.full_name ?? booking.customer_name,
-                      aadhaarName: customerDetails?.aadhaar_name,
-                      aadhaarNumber: customerDetails?.aadhaar_number,
-                      address: customerDetails?.aadhaar_address,
-                      phone: customer?.phone,
-                      email: customer?.email,
-                      drivingLicenseNumber: customerDetails?.dl_number,
-                    },
-                    carName: `${brand} ${model}`.trim(),
-                    registrationNumber: car?.registration_number,
-                    hostName: host?.full_name ?? booking.host_name,
-                    pickupAddress: formatAddress(
-                      [pickup?.address_line1, pickup?.city, pickup?.state]
-                        .filter(Boolean)
-                        .join(", "),
-                    ),
-                    deliveryAddress: booking.delivery_address,
-                    handoverDetails,
-                  });
-                  downloadBookingAgreement(
-                    html,
-                    buildBookingAgreementFileName(booking.id),
-                  );
-                } catch (error) {
-                  toast.error(
-                    error instanceof Error
-                      ? error.message
-                      : "We could not generate this agreement.",
-                  );
-                }
-              }}
-            >
-              <Download className="mr-2 h-4 w-4" />
-              Download Agreement
-            </Button>
+          {["confirmed", "ongoing", "completed"].includes(currentStatus) && (
+            <AgreementPanel booking={booking} />
+          )}
+          {["cancelled", "rejected"].includes(currentStatus) && (
+            <RefundPanel bookingId={booking.id} />
           )}
         </div>
 
@@ -1361,6 +1315,10 @@ export default function BookingDetailPage() {
                       label="Handover OTP"
                       value={booking.handover_otp || "—"}
                     />
+                    <Detail
+                      label="Return OTP"
+                      value={booking.return_otp || "—"}
+                    />
                     {booking.delivery_address && (
                       <Detail
                         label="Delivery Address"
@@ -1381,9 +1339,29 @@ export default function BookingDetailPage() {
                       value={fmtCurrency(booking.base_amount)}
                     />
                     <Detail
+                      label="KM Package"
+                      value={
+                        booking.km_package === "unlimited"
+                          ? `Unlimited (+${fmtCurrency(booking.km_package_fee)})`
+                          : "Limited"
+                      }
+                    />
+                    <Detail
                       label="Delivery Charge"
                       value={fmtCurrency(booking.delivery_amount)}
                     />
+                    {Number(booking.trip_protection_fee ?? 0) > 0 && (
+                      <Detail
+                        label={`Trip Protection${booking.trip_protection_plan ? ` (${booking.trip_protection_plan})` : ""}`}
+                        value={`${fmtCurrency(booking.trip_protection_fee)} · Velorent`}
+                      />
+                    )}
+                    {Number(booking.platform_fee ?? 0) > 0 && (
+                      <Detail
+                        label="Platform Fee"
+                        value={`${fmtCurrency(booking.platform_fee)} · Velorent`}
+                      />
+                    )}
                     <Detail
                       label="Security Deposit"
                       value={securityDepositDisplay}

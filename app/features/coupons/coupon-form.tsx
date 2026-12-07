@@ -23,6 +23,12 @@ import type { MutationStatus } from "@tanstack/react-query";
 
 import { couponSchema, type CouponFormValues } from "./schema";
 import {
+  BANNER_ASPECT_RATIO,
+  BANNER_RECOMMENDED_SIZE,
+  checkBannerImage,
+} from "./banner-image";
+import { BannerCropDialog } from "./banner-crop-dialog";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -66,6 +72,9 @@ export function CouponForm({
       : null,
   );
   const [isExtractingColor, setIsExtractingColor] = useState(false);
+  const [isCheckingImage, setIsCheckingImage] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [fileToCrop, setFileToCrop] = useState<File | null>(null);
   const colorExtractionRef = useRef<AbortController | null>(null);
   const navigate = useNavigate();
 
@@ -92,11 +101,45 @@ export function CouponForm({
     toast.error(message, { description: file.name });
   }, []);
 
-  const handleFileChange = (files: File[]) => {
-    const selected = files[0];
-    if (!selected) return;
+  const clearFile = () => {
+    setFile(null);
+    setPreviewUrl((url) => {
+      if (url) URL.revokeObjectURL(url);
+      return null;
+    });
+    form.setValue("image_url", defaultValues?.image_url ?? "", {
+      shouldValidate: form.formState.isSubmitted,
+    });
+  };
 
+  const handleFileChange = async (files: File[]) => {
+    const selected = files[0];
+    if (!selected) {
+      clearFile();
+      return;
+    }
+
+    setIsCheckingImage(true);
+    const check = await checkBannerImage(selected);
+    setIsCheckingImage(false);
+    if (check.status === "error") {
+      toast.error("Banner image is too small", { description: check.message });
+      return;
+    }
+    if (check.status === "needs-crop") {
+      setFileToCrop(selected);
+      return;
+    }
+
+    acceptFile(selected);
+  };
+
+  const acceptFile = (selected: File) => {
     setFile(selected);
+    setPreviewUrl((url) => {
+      if (url) URL.revokeObjectURL(url);
+      return URL.createObjectURL(selected);
+    });
     form.setValue("image_url", selected.name, { shouldValidate: true });
 
     // Cancel any in-flight color extraction
@@ -304,7 +347,10 @@ export function CouponForm({
         {defaultValues?.image_url && (
           <div className="space-y-2">
             <FormLabel>Current image</FormLabel>
-            <div className="h-24 w-40 overflow-hidden rounded-md border bg-white">
+            <div
+              className="w-full max-w-sm overflow-hidden rounded-xl border bg-white"
+              style={{ aspectRatio: BANNER_ASPECT_RATIO }}
+            >
               <img
                 src={defaultValues.image_url}
                 alt={defaultValues.title ?? defaultValues.code ?? "Coupon"}
@@ -314,8 +360,11 @@ export function CouponForm({
           </div>
         )}
 
+        <FormField
+          name="image_url"
+          render={() => (
         <FormItem>
-          <FormLabel>Coupon image</FormLabel>
+          <FormLabel>Banner image</FormLabel>
 
           <FileUpload
             maxFiles={1}
@@ -330,9 +379,11 @@ export function CouponForm({
                 <div className="rounded-full border p-2.5">
                   <Upload className="size-5 text-muted-foreground" />
                 </div>
-                <p className="text-sm font-medium">Upload coupon image</p>
+                <p className="text-sm font-medium">Upload banner image</p>
                 <p className="text-xs text-muted-foreground">
-                  PNG, JPG up to 5MB
+                  Must be {BANNER_ASPECT_RATIO}:1, e.g.{" "}
+                  {BANNER_RECOMMENDED_SIZE.width}×{BANNER_RECOMMENDED_SIZE.height}
+                  px · PNG, JPG up to 5MB
                 </p>
               </div>
             </FileUploadDropzone>
@@ -352,70 +403,35 @@ export function CouponForm({
             </FileUploadList>
           </FileUpload>
 
-          {/* Color preview swatch */}
-          {isExtractingColor && (
+          {(isCheckingImage || isExtractingColor) && (
             <div className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
               <Loader2 className="size-4 animate-spin" />
-              Extracting colors…
+              {isCheckingImage ? "Checking image size…" : "Processing image…"}
             </div>
           )}
 
-          {extractedColors && !isExtractingColor && (
+          {previewUrl && (
             <div className="mt-3 space-y-1.5">
               <p className="text-xs font-medium text-muted-foreground">
-                Extracted colors (used for offer card)
+                Preview in app
               </p>
-              <div className="flex items-center gap-3">
-                <div className="flex items-center gap-2">
-                  <div
-                    className="size-8 rounded-md border shadow-sm"
-                    style={{ backgroundColor: extractedColors.bgColor }}
-                    title={extractedColors.bgColor}
-                  />
-                  <span className="text-xs text-muted-foreground">
-                    Background
-                    <br />
-                    <span className="font-mono">{extractedColors.bgColor}</span>
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <div
-                    className="size-8 rounded-md border shadow-sm"
-                    style={{ backgroundColor: extractedColors.accentColor }}
-                    title={extractedColors.accentColor}
-                  />
-                  <span className="text-xs text-muted-foreground">
-                    Accent
-                    <br />
-                    <span className="font-mono">
-                      {extractedColors.accentColor}
-                    </span>
-                  </span>
-                </div>
-
-                {/* Mini card preview */}
-                <div
-                  className="ml-4 flex h-10 items-center gap-2 rounded-lg border px-3"
-                  style={{ backgroundColor: extractedColors.bgColor }}
-                >
-                  <div
-                    className="h-2 w-10 rounded-full"
-                    style={{
-                      backgroundColor: extractedColors.accentColor + "40",
-                    }}
-                  />
-                  <div
-                    className="h-2 w-16 rounded-full"
-                    style={{
-                      backgroundColor: extractedColors.accentColor + "80",
-                    }}
-                  />
-                </div>
+              <div
+                className="w-full max-w-sm overflow-hidden rounded-xl border"
+                style={{ aspectRatio: BANNER_ASPECT_RATIO }}
+              >
+                <img
+                  src={previewUrl}
+                  alt="Banner preview"
+                  className="h-full w-full object-cover"
+                />
               </div>
             </div>
           )}
+
+          <FormMessage />
         </FormItem>
+          )}
+        />
 
         <div className="flex gap-3">
           <Button
@@ -432,6 +448,15 @@ export function CouponForm({
           </Button>
         </div>
       </form>
+
+      <BannerCropDialog
+        file={fileToCrop}
+        onCancel={() => setFileToCrop(null)}
+        onCropped={(cropped) => {
+          setFileToCrop(null);
+          acceptFile(cropped);
+        }}
+      />
     </Form>
   );
 }

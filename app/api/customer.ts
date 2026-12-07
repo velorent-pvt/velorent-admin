@@ -28,6 +28,7 @@ type HostProfileRow = {
   full_name: string | null;
   email: string | null;
   phone: string | null;
+  alternate_phone: string | null;
   avatar_url: string | null;
   role_id: number | null;
   created_at: string;
@@ -135,7 +136,9 @@ export async function getAllHosts() {
     const to = from + PROFILE_BATCH_SIZE - 1;
     const { data: batch, error } = await supabase
       .from("profiles")
-      .select("id, full_name, email, phone, avatar_url, role_id, created_at")
+      .select(
+        "id, full_name, email, phone, alternate_phone, avatar_url, role_id, created_at",
+      )
       .eq("role_id", ROLE_HOST)
       .order("created_at", { ascending: false })
       .range(from, to);

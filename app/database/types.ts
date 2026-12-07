@@ -1,4 +1,4 @@
-export type Json =
+﻿export type Json =
   | string
   | number
   | boolean
@@ -74,6 +74,7 @@ export type Database = {
           host_id: string
           id: string
           pickup_type: string
+          rejection_reason: string | null
           start_time: string
           status: string
           total_amount: number
@@ -92,6 +93,7 @@ export type Database = {
           host_id: string
           id?: string
           pickup_type?: string
+          rejection_reason?: string | null
           start_time: string
           status?: string
           total_amount: number
@@ -110,6 +112,7 @@ export type Database = {
           host_id?: string
           id?: string
           pickup_type?: string
+          rejection_reason?: string | null
           start_time?: string
           status?: string
           total_amount?: number
@@ -985,4 +988,5 @@ export const Constants = {
     Enums: {},
   },
 } as const
+
 

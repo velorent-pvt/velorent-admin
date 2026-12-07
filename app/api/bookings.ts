@@ -18,6 +18,14 @@ export type AdminBooking = {
   total_hours: number;
   base_amount: number;
   delivery_amount: number;
+  /** "unlimited" bookings are never charged for extra kilometres. */
+  km_package: "limited" | "unlimited";
+  km_package_fee: number;
+  /** Velorent's Trip Protection add-on. In total_amount, not host revenue. */
+  trip_protection_plan: "basic" | "secure" | "premium" | null;
+  trip_protection_fee: number;
+  /** Velorent's platform fee; in total_amount but not host revenue. */
+  platform_fee: number;
   commission_percentage: number;
   commission_amount: number;
   deposit_amount: number;
@@ -26,7 +34,13 @@ export type AdminBooking = {
   pickup_type: "self_pickup" | "home_delivery";
   delivery_address?: string | null;
   handover_otp?: string | null;
+  return_otp?: string | null;
   status: BookingStatus;
+  /** Lease agreement PDF made by the backend; null for bookings before it existed. */
+  agreement_status: "pending" | "generating" | "ready" | "failed" | null;
+  agreement_path: string | null;
+  agreement_error: string | null;
+  agreement_generated_at: string | null;
   created_at: string | null;
   updated_at: string;
   booking_code: string;
@@ -146,12 +160,22 @@ function mapBookingRowToAdminBooking(row: any, profilesById: Map<string, { full_
     pickup_type: (row.pickup_type || "self_pickup") as AdminBooking["pickup_type"],
     delivery_address: row.delivery_address ?? null,
     handover_otp: row.handover_otp ?? null,
+    return_otp: row.return_otp ?? null,
+    agreement_status: row.agreement_status ?? null,
+    agreement_path: row.agreement_path ?? null,
+    agreement_error: row.agreement_error ?? null,
+    agreement_generated_at: row.agreement_generated_at ?? null,
     start_time: String(row.start_time),
     end_time: String(row.end_time),
     total_hours: Number(row.total_hours ?? 0),
     total_amount: normalizeMoney(row.total_amount),
     base_amount: normalizeMoney(row.base_amount),
     delivery_amount: normalizeMoney(row.delivery_amount),
+    km_package: row.km_package === "unlimited" ? "unlimited" : "limited",
+    km_package_fee: normalizeMoney(row.km_package_fee),
+    trip_protection_plan: row.trip_protection_plan ?? null,
+    trip_protection_fee: normalizeMoney(row.trip_protection_fee),
+    platform_fee: normalizeMoney(row.platform_fee),
     commission_percentage: Number(row.commission_percentage ?? 0),
     commission_amount: normalizeMoney(row.commission_amount),
     deposit_amount: normalizeMoney(row.deposit_amount),
@@ -200,6 +224,11 @@ export async function getAllBookings(): Promise<AdminBooking[]> {
       total_hours,
       base_amount,
       delivery_amount,
+      km_package,
+      km_package_fee,
+      trip_protection_plan,
+      trip_protection_fee,
+      platform_fee,
       commission_percentage,
       commission_amount,
       deposit_amount,
@@ -251,6 +280,11 @@ export async function getBookingById(bookingId: string): Promise<AdminBooking> {
       total_hours,
       base_amount,
       delivery_amount,
+      km_package,
+      km_package_fee,
+      trip_protection_plan,
+      trip_protection_fee,
+      platform_fee,
       commission_percentage,
       commission_amount,
       deposit_amount,
@@ -259,7 +293,12 @@ export async function getBookingById(bookingId: string): Promise<AdminBooking> {
       pickup_type,
       delivery_address,
       handover_otp,
+      return_otp,
       status,
+      agreement_status,
+      agreement_path,
+      agreement_error,
+      agreement_generated_at,
       created_at,
       updated_at,
       car:cars(
@@ -397,56 +436,6 @@ export async function markBookingPaymentRefundedAdmin(bookingId: string, refundA
     .eq("id", latestPayment.id);
 
   if (error) throw error;
-}
-
-export async function processCustomerRefundAdmin({
-  bookingId,
-  refundAmount,
-}: {
-  bookingId: string;
-  refundAmount: number;
-}) {
-  if (!bookingId) throw new Error("bookingId is required");
-  if (!Number.isFinite(refundAmount) || refundAmount <= 0) {
-    throw new Error("Refund amount must be greater than 0");
-  }
-
-  const { data: latestPayment, error: fetchError } = await supabase
-    .from("payments")
-    .select("id, amount, gateway_order_id, payment_gateway")
-    .eq("booking_id", bookingId)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (fetchError) throw fetchError;
-  if (!latestPayment?.id) throw new Error("No payment found for this booking");
-
-  const orderId = String(latestPayment.gateway_order_id ?? "").trim();
-  const gateway = String(latestPayment.payment_gateway ?? "").toLowerCase();
-  if (!orderId) throw new Error("Missing gateway order id for this payment");
-  if (gateway !== "cashfree") {
-    throw new Error(`Unsupported payment gateway for refund: ${gateway || "unknown"}`);
-  }
-
-  const response = await fetch(`${import.meta.env.VITE_API_URL}/payments/cashfree/refund`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      order_id: orderId,
-      refund_amount: Number(refundAmount.toFixed(2)),
-      refund_note: `Booking cancellation refund for ${bookingId}`,
-    }),
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok || payload?.success === false) {
-    throw new Error(payload?.message ?? "Failed to process Cashfree refund");
-  }
-
-  await markBookingPaymentRefundedAdmin(bookingId, refundAmount);
-  await updateDepositStatusAdmin(bookingId, "refunded");
-
-  return payload;
 }
 
 export async function markHostPayoutPaidAdmin({

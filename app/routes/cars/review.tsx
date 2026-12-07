@@ -71,6 +71,8 @@ import {
   approveCar,
   getCarAgreement,
   getCarById,
+  isCarBlocked,
+  unblockCar,
   rejectCar,
 } from "~/api/cars";
 import { useNavigate, useParams } from "react-router";
@@ -204,6 +206,16 @@ export default function CarDetail() {
     },
   });
 
+  const { mutate: unblock, isPending: unblocking } = useMutation({
+    mutationFn: () => unblockCar(id!),
+    onSuccess() {
+      queryClient.invalidateQueries({ queryKey: ["car", id] });
+    },
+    onError(error: Error) {
+      alert(error.message);
+    },
+  });
+
   function onApproveSubmit(formData: any) {
     approve({
       carId: id!,
@@ -245,6 +257,32 @@ export default function CarDetail() {
           <Badge variant="default" className="bg-green-600 hover:bg-green-700">Approved</Badge>
         </div>
       </div>
+
+      {isCarBlocked(data?.block) && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-red-200 bg-red-50 p-4 text-red-800">
+          <div>
+            <p className="font-semibold">
+              Temporarily blocked until{" "}
+              {new Date(data!.block.blocked_until!).toLocaleString("en-IN", {
+                dateStyle: "medium",
+                timeStyle: "short",
+              })}
+            </p>
+            {data?.block.blocked_reason && (
+              <p className="text-sm">{data.block.blocked_reason}</p>
+            )}
+          </div>
+          <Button
+            variant="outline"
+            disabled={unblocking}
+            onClick={() => {
+              if (confirm("Unblock this car now?")) unblock();
+            }}
+          >
+            {unblocking ? "Unblocking..." : "Unblock car"}
+          </Button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-[2fr_1fr] gap-10 ">
         <div>

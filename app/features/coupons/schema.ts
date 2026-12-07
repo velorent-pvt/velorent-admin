@@ -4,7 +4,7 @@ export const couponSchema = z.object({
   title: z.string().min(1, "Coupon title is required"),
   code: z.string().min(3, "Coupon code is required"),
   description: z.string().optional(),
-  image_url: z.string().optional(),
+  image_url: z.string().min(1, "Banner image is required"),
   bg_color: z.string().optional(),
   accent_color: z.string().optional(),
   discount_type: z.enum(["percentage", "flat"]),
