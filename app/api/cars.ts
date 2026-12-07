@@ -184,6 +184,7 @@ export async function getCarById(car_id: string): Promise<
   Payload & {
     brand: Brand;
     model: Model;
+    block: CarBlock;
   }
 > {
   const { data, error } = await supabase
@@ -207,6 +208,8 @@ export async function getCarById(car_id: string): Promise<
       rc_valid_till,
       insurance_valid_till,
       delivery_enabled,
+      blocked_until,
+      blocked_reason,
 
       brand:car_brands!brand_id (
         id,
@@ -313,7 +316,35 @@ export async function getCarById(car_id: string): Promise<
     })),
 
     host: data.host as any,
+
+    block: {
+      blocked_until: (data as any).blocked_until ?? null,
+      blocked_reason: (data as any).blocked_reason ?? null,
+    },
   };
+}
+
+export type CarBlock = {
+  blocked_until: string | null;
+  blocked_reason: string | null;
+};
+
+export function isCarBlocked(block: CarBlock | undefined) {
+  return !!block?.blocked_until && new Date(block.blocked_until).getTime() > Date.now();
+}
+
+// Lifts a temporary block (set automatically after frequent rejections).
+export async function unblockCar(carId: string) {
+  const { data, error } = await supabase
+    .from("cars")
+    .update({ blocked_until: null, blocked_reason: null })
+    .eq("id", carId)
+    .select("id, blocked_until");
+
+  if (error) throw error;
+  if (!data?.length || data[0].blocked_until) {
+    throw new Error("Could not unblock this car. Check that you are logged in as an admin.");
+  }
 }
 
 type HostAgreementPayload = {

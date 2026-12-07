@@ -6,6 +6,7 @@ export type Host = {
   full_name: string | null;
   email: string | null;
   phone: string | null;
+  alternate_phone?: string | null;
   avatar_url: string | null;
   role_id: number | null;
   created_at: string;
@@ -63,7 +64,14 @@ export const hostColumns: ColumnDef<Host>[] = [
     accessorKey: "phone",
     header: "Phone",
     cell: ({ row }) => (
-      <span className="text-muted-foreground">{row.original.phone || "-"}</span>
+      <div className="flex flex-col">
+        <span className="text-muted-foreground">{row.original.phone || "-"}</span>
+        {row.original.alternate_phone && (
+          <span className="text-xs text-muted-foreground">
+            Alt: {row.original.alternate_phone}
+          </span>
+        )}
+      </div>
     ),
   },
   {
