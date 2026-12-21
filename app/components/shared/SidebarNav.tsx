@@ -1,6 +1,7 @@
 import {
   Calendar,
   ChevronRight,
+  Handshake,
   HomeIcon,
   MessageSquareWarning,
   TicketPercent,
@@ -86,12 +87,28 @@ export function SidebarNav({
           </SidebarMenuButton>
         </SidebarMenuItem>
 
+        <SidebarMenuItem>
+          <SidebarMenuButton
+            asChild
+            tooltip="Dealer Booking"
+            className={`rounded-xl gap-3 px-4 text-[15px] font-medium ${
+              isActive("/dealer-booking") && "bg-primary text-primary-foreground"
+            }`}
+          >
+            <Link to="/dealer-booking">
+              <Handshake />
+              <span>Dealer Booking</span>
+            </Link>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+
         <Collapsible
           asChild
           defaultOpen={isGroupActive([
             { url: "/payments/customer-refund" },
             { url: "/payments/customer-deposit" },
             { url: "/payments/host-payout" },
+            { url: "/payments/issues" },
           ])}
           className="group/collapsible"
         >
@@ -114,6 +131,7 @@ export function SidebarNav({
                     { title: "Customer Refund", url: "/payments/customer-refund" },
                     { title: "Earnings", url: "/payments/customer-deposit" },
                     { title: "Host Payout", url: "/payments/host-payout" },
+                    { title: "Payment Issues", url: "/payments/issues" },
                   ].map((subItem) => (
                     <SidebarMenuSubItem key={subItem.title}>
                       <SidebarMenuSubButton

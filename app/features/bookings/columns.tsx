@@ -90,7 +90,14 @@ export const bookingColumns: ColumnDef<AdminBooking>[] = [
     accessorKey: "booking_code",
     header: "Booking",
     cell: ({ row }) => (
-      <span className="font-medium">#{row.original.booking_code}</span>
+      <div className="flex items-center gap-2">
+        <span className="font-medium">#{row.original.booking_code}</span>
+        {row.original.booking_source === "dealer" && (
+          <Badge variant="outline">
+            Dealer · {row.original.payment_received ? "Paid" : "Unpaid"}
+          </Badge>
+        )}
+      </div>
     ),
   },
   {

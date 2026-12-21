@@ -3,7 +3,6 @@ import { useParams, Link } from "react-router";
 import {
   getBookingById,
   markHostPayoutPaidAdmin,
-  markBookingPaymentRefundedAdmin,
   updateDepositStatusAdmin,
   updateBookingStatus,
   changeBookingCarAdmin,
@@ -12,6 +11,8 @@ import {
 } from "~/api/bookings";
 import { supabase } from "~/lib/supabase";
 import { AgreementPanel } from "~/features/bookings/agreement-panel";
+import { DealerPaymentPanel } from "~/features/bookings/dealer-payment-panel";
+import { settleDepositRefund } from "~/api/refunds";
 import { RefundPanel } from "~/features/refunds/refund-panel";
 import { Loader } from "~/components/shared/Loader";
 import {
@@ -80,6 +81,7 @@ const STATUS_OPTIONS: BookingStatus[] = [
   "rejected",
 ];
 
+const CHECKUP_POSITIONS = ["front", "rear", "left", "right", "interior", "odometer"];
 const INCLUDED_KM_PER_24_HOURS = 300;
 const EXTRA_KM_RATE = 8;
 const OVERSTAY_SURCHARGE = 30;
@@ -310,16 +312,32 @@ export default function BookingDetailPage() {
     },
   });
 
-  const { data: bookingPayments = [] } = useQuery({
+  const { data: bookingPayments = [], isLoading: paymentsLoading } = useQuery({
     queryKey: ["booking-payments", id],
     enabled: !!id,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("payments")
-        .select("amount, status")
+        .select("amount, status, payment_gateway, payment_method")
         .eq("booking_id", id!);
       if (error) throw error;
       return data ?? [];
+    },
+  });
+
+  // Extensions the customer paid for in the app. Their payments are stored on
+  // booking_extensions, not in payments, so count them as already paid.
+  const { data: paidExtensions = [] } = useQuery({
+    queryKey: ["booking-paid-extensions", id],
+    enabled: !!id,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("booking_extensions" as any)
+        .select("amount")
+        .eq("booking_id", id!)
+        .eq("status", "paid");
+      if (error) throw error;
+      return (data ?? []) as unknown as { amount: number | string }[];
     },
   });
 
@@ -369,6 +387,25 @@ export default function BookingDetailPage() {
   });
 
   // Return details
+  const { data: checkupPhotos = [] } = useQuery({
+    queryKey: ["booking-checkup-photos", id],
+    enabled: !!id,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("booking_checkup_photos" as any)
+        .select("position, photo_url, uploaded_by, status, reject_reason")
+        .eq("booking_id", id!);
+      if (error) throw error;
+      return (data ?? []) as unknown as {
+        position: string;
+        photo_url: string;
+        uploaded_by: "customer" | "host";
+        status: "pending" | "accepted" | "rejected";
+        reject_reason: string | null;
+      }[];
+    },
+  });
+
   const { data: returnData } = useQuery({
     queryKey: ["booking-return-details", id],
     enabled: !!id,
@@ -492,18 +529,13 @@ export default function BookingDetailPage() {
         return { mode: "collateral_returned" };
       }
 
-      if (customerRefundAmount > 0) {
-        try {
-          await markBookingPaymentRefundedAdmin(
-            booking.id,
-            customerRefundAmount,
-          );
-        } catch (e) {
-          // Ignore error if no payment record exists, just update deposit status
-          console.warn("Could not mark payment as refunded in DB:", e);
-        }
-        await updateDepositStatusAdmin(booking.id, "refunded");
-        return { mode: "refund_processed", refundResult: { success: true } };
+      // Takes the charges off the deposit. The payout is then recorded in the
+      // Deposit refund panel, which also updates the payment and deposit status.
+      if (paidDeposit > 0) {
+        await settleDepositRefund(booking.id, customerRefundAmount);
+        return {
+          mode: customerRefundAmount > 0 ? "refund_settled" : "deposit_forfeited",
+        };
       }
 
       if (customerPayableAmount > 0) {
@@ -518,9 +550,13 @@ export default function BookingDetailPage() {
       queryClient.invalidateQueries({ queryKey: ["bookings"] });
       queryClient.invalidateQueries({ queryKey: ["admin_bookings"] });
       queryClient.invalidateQueries({ queryKey: ["admin_payments"] });
+      queryClient.invalidateQueries({ queryKey: ["refund", id] });
+      queryClient.invalidateQueries({ queryKey: ["refunds"] });
       setSettlementTarget("");
-      if (result?.mode === "refund_processed") {
-        toast.success("Deposit refund processed successfully.");
+      if (result?.mode === "refund_settled") {
+        toast.success(
+          "Deposit refund amount set. Pay the customer, then record it in Deposit refund.",
+        );
         return;
       }
       if (result?.mode === "collateral_returned") {
@@ -702,13 +738,39 @@ export default function BookingDetailPage() {
     : Math.max(0, Number(distanceTravelled ?? 0) - includedKm);
   const extraFare = extraDistanceKm * EXTRA_KM_RATE;
   const hostExtraShare = extraFare * 0.5;
-  // Trip Protection and platform fees are Velorent's revenue, not the host's.
-  const hostBaseShare =
-    Number(booking.total_amount ?? 0) -
-    Number(booking.deposit_amount ?? 0) -
-    Number(booking.trip_protection_fee ?? 0) -
-    Number(booking.platform_fee ?? 0) -
-    Number(booking.commission_amount ?? 0);
+  // Host revenue = rental (incl. unlimited-km charge) + delivery − coupon,
+  // less commission. Trip Protection, the platform fee and the deposit are in
+  // total_amount but are Velorent's / refundable, never the host's.
+  const baseAmount = Number(booking.base_amount ?? 0);
+  const unlimitedKmCharge = isUnlimitedKm
+    ? Number(booking.km_package_fee ?? 0)
+    : 0;
+  const baseRentalOnly = baseAmount - unlimitedKmCharge;
+  const deliveryAmount = Number(booking.delivery_amount ?? 0);
+  const tripProtectionFee = Number(booking.trip_protection_fee ?? 0);
+  const platformFee = Number(booking.platform_fee ?? 0);
+  const commissionAmount = Number(booking.commission_amount ?? 0);
+  // The coupon discount is not stored; it is whatever the total is short by.
+  const couponDiscount = Math.max(
+    0,
+    Math.round(
+      (baseAmount +
+        deliveryAmount +
+        Number(booking.deposit_amount ?? 0) +
+        tripProtectionFee +
+        platformFee -
+        Number(booking.total_amount ?? 0)) *
+        100,
+    ) / 100,
+  );
+  const hostGrossAmount = Math.max(
+    0,
+    baseAmount + deliveryAmount - couponDiscount,
+  );
+  const hostBaseShare = hostGrossAmount - commissionAmount;
+  const couponCode = (couponUsageData?.coupon as any)?.code as
+    | string
+    | undefined;
 
   const scheduledReturnTime = new Date(booking.end_time).getTime();
   const actualReturnTime = returnDetails?.created_at
@@ -732,16 +794,25 @@ export default function BookingDetailPage() {
     hostBaseShare + hostExtraShare + hostLateReturnShare,
   );
   const damageCharge = Math.max(0, Number(damageChargeInput || 0));
-  const amountAlreadyPaid = bookingPayments
+  const dealerPayment = (bookingPayments as any[]).find((payment) =>
+    ["successful", "refunded"].includes(payment.status),
+  );
+  const checkoutAmountPaid = bookingPayments
     .filter((payment: any) => isSuccessfulPayment(payment.status))
     .reduce(
       (total: number, payment: any) => total + Number(payment.amount ?? 0),
       0,
     );
-  // An extension increases booking.total_amount but does not take a new payment.
-  // Only charge this difference when an initial successful payment is recorded.
+  const paidExtensionsAmount = paidExtensions.reduce(
+    (total, extension) => total + Number(extension.amount ?? 0),
+    0,
+  );
+  const amountAlreadyPaid = checkoutAmountPaid + paidExtensionsAmount;
+  // An admin extension increases booking.total_amount but takes no payment;
+  // in-app extensions are paid (paidExtensionsAmount). Only charge the unpaid
+  // difference when an initial successful payment is recorded.
   const extensionCharge =
-    amountAlreadyPaid > 0
+    checkoutAmountPaid > 0
       ? Math.max(0, Number(booking.total_amount ?? 0) - amountAlreadyPaid)
       : 0;
   const customerExtraCharges =
@@ -798,10 +869,12 @@ export default function BookingDetailPage() {
       : settlementTarget === "customer" && hasTwoWheelerCollateral
         ? "Mark Collateral Returned"
         : settlementTarget === "customer" && customerRefundAmount > 0
-          ? "Mark Refund as Paid Manually"
+          ? "Set Deposit Refund Amount"
           : settlementTarget === "customer" && customerPayableAmount > 0
             ? "Collect Payment"
-            : "No Action Required";
+            : settlementTarget === "customer" && paidDeposit > 0
+              ? "Close Deposit (Nothing to Refund)"
+              : "No Action Required";
   const isSettlementDisabled =
     !settlementTarget ||
     settlementStatus === "pending" ||
@@ -809,7 +882,7 @@ export default function BookingDetailPage() {
     (settlementTarget === "customer" && isCustomerSettlementDone) ||
     (settlementTarget === "customer" &&
       !hasTwoWheelerCollateral &&
-      customerRefundAmount <= 0 &&
+      paidDeposit <= 0 &&
       customerPayableAmount <= 0);
 
   return (
@@ -829,6 +902,11 @@ export default function BookingDetailPage() {
           </Button>
           <h1 className="text-3xl font-bold tracking-tight">
             Booking #{id?.slice(-8).toUpperCase()}
+            {booking.booking_source === "dealer" && (
+              <Badge variant="outline" className="ml-3 align-middle">
+                Dealer
+              </Badge>
+            )}
           </h1>
           <p className="text-sm text-muted-foreground">
             {brand} {model} - {car?.registration_number}
@@ -838,6 +916,14 @@ export default function BookingDetailPage() {
 
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-[2fr_1fr]">
         <div className="order-2 flex h-fit flex-col gap-6 lg:order-2">
+          {booking.booking_source === "dealer" && !paymentsLoading && (
+            <DealerPaymentPanel
+              bookingId={booking.id}
+              amount={Number(dealerPayment?.amount ?? booking.total_amount ?? 0)}
+              receivedMethod={dealerPayment ? (dealerPayment.payment_method ?? "") : null}
+              locked={["cancelled", "rejected"].includes(currentStatus)}
+            />
+          )}
           {currentStatus !== "completed" && (
             <Card>
               <CardHeader>
@@ -939,6 +1025,42 @@ export default function BookingDetailPage() {
                 {settlementTarget === "host" && (
                   <div className="border rounded-md p-3 text-sm space-y-1">
                     <div className="flex justify-between">
+                      <span className="text-muted-foreground">Base rental</span>
+                      <span>{fmtCurrency(baseRentalOnly)}</span>
+                    </div>
+                    {unlimitedKmCharge > 0 && (
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">
+                          Unlimited km charge
+                        </span>
+                        <span>{fmtCurrency(unlimitedKmCharge)}</span>
+                      </div>
+                    )}
+                    {deliveryAmount > 0 && (
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">
+                          Delivery charge
+                        </span>
+                        <span>{fmtCurrency(deliveryAmount)}</span>
+                      </div>
+                    )}
+                    {couponDiscount > 0 && (
+                      <div className="flex justify-between text-amber-700">
+                        <span>
+                          Coupon applied{couponCode ? ` (${couponCode})` : ""}
+                        </span>
+                        <span>-{fmtCurrency(couponDiscount)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">
+                        Commission ({booking.commission_percentage}%)
+                      </span>
+                      <span className="text-red-600">
+                        -{fmtCurrency(commissionAmount)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between font-medium border-t pt-1">
                       <span className="text-muted-foreground">
                         Host base share
                       </span>
@@ -971,6 +1093,20 @@ export default function BookingDetailPage() {
                       <span>Host payout</span>
                       <span>{fmtCurrency(hostSettlementAmount)}</span>
                     </div>
+                    {(tripProtectionFee > 0 || platformFee > 0) && (
+                      <p className="text-xs text-muted-foreground pt-1">
+                        Not paid to host:{" "}
+                        {[
+                          tripProtectionFee > 0 &&
+                            `Trip Protection ${fmtCurrency(tripProtectionFee)}`,
+                          platformFee > 0 &&
+                            `Platform fee ${fmtCurrency(platformFee)}`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}{" "}
+                        (Velorent revenue).
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -992,10 +1128,18 @@ export default function BookingDetailPage() {
                     <div className="space-y-1">
                       <div className="flex justify-between">
                         <span className="text-muted-foreground">
-                          Extension charge
+                          Unpaid extension charge
                         </span>
                         <span>{fmtCurrency(extensionCharge)}</span>
                       </div>
+                      {paidExtensionsAmount > 0 && (
+                        <div className="flex justify-between text-xs">
+                          <span className="text-muted-foreground">
+                            Extensions already paid in app
+                          </span>
+                          <span>{fmtCurrency(paidExtensionsAmount)}</span>
+                        </div>
+                      )}
                       <div className="flex justify-between">
                         <span className="text-muted-foreground">
                           Extra distance @ {fmtCurrency(EXTRA_KM_RATE)}/km
@@ -1128,8 +1272,8 @@ export default function BookingDetailPage() {
           {["confirmed", "ongoing", "completed"].includes(currentStatus) && (
             <AgreementPanel booking={booking} />
           )}
-          {["cancelled", "rejected"].includes(currentStatus) && (
-            <RefundPanel bookingId={booking.id} />
+          {["cancelled", "rejected", "completed"].includes(currentStatus) && (
+            <RefundPanel bookingId={booking.id} bookingStatus={currentStatus} />
           )}
         </div>
 
@@ -1336,13 +1480,13 @@ export default function BookingDetailPage() {
                   <div className="divide-y divide-muted">
                     <Detail
                       label="Base Rental"
-                      value={fmtCurrency(booking.base_amount)}
+                      value={fmtCurrency(baseRentalOnly)}
                     />
                     <Detail
                       label="KM Package"
                       value={
-                        booking.km_package === "unlimited"
-                          ? `Unlimited (+${fmtCurrency(booking.km_package_fee)})`
+                        isUnlimitedKm
+                          ? `Unlimited (+${fmtCurrency(unlimitedKmCharge)})`
                           : "Limited"
                       }
                     />
@@ -1350,6 +1494,12 @@ export default function BookingDetailPage() {
                       label="Delivery Charge"
                       value={fmtCurrency(booking.delivery_amount)}
                     />
+                    {couponDiscount > 0 && (
+                      <Detail
+                        label={`Coupon Discount${couponCode ? ` (${couponCode})` : ""}`}
+                        value={`-${fmtCurrency(couponDiscount)}`}
+                      />
+                    )}
                     {Number(booking.trip_protection_fee ?? 0) > 0 && (
                       <Detail
                         label={`Trip Protection${booking.trip_protection_plan ? ` (${booking.trip_protection_plan})` : ""}`}
@@ -1369,6 +1519,10 @@ export default function BookingDetailPage() {
                     <Detail
                       label="Commission"
                       value={`${fmtCurrency(booking.commission_amount)} (${booking.commission_percentage}%)`}
+                    />
+                    <Detail
+                      label="Host Earnings (before extras)"
+                      value={fmtCurrency(Math.max(0, hostBaseShare))}
                     />
                     <Detail
                       label="Total Amount"
@@ -1530,6 +1684,23 @@ export default function BookingDetailPage() {
 
             <TabsContent value="handover" className="mt-6">
               <div className="min-h-[300px] border bg-card p-4 md:p-6">
+                {checkupPhotos.length > 0 && (
+                  <div className="mb-6 space-y-3">
+                    <p className="text-sm font-semibold">Pickup photos</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      {CHECKUP_POSITIONS.map((position) => {
+                        const photo = checkupPhotos.find((item) => item.position === position);
+                        return photo ? (
+                          <ProofImage
+                            key={position}
+                            url={photo.photo_url}
+                            label={`${position[0].toUpperCase()}${position.slice(1)} · ${photo.status}${photo.reject_reason ? ` (${photo.reject_reason})` : ""} · by ${photo.uploaded_by}`}
+                          />
+                        ) : null;
+                      })}
+                    </div>
+                  </div>
+                )}
                 {!handoverDetails ? (
                   <div className="flex flex-col items-center justify-center h-full text-muted-foreground py-10 gap-2">
                     <Car className="w-12 h-12 opacity-20" />
@@ -1565,7 +1736,7 @@ export default function BookingDetailPage() {
                       />
                       <ProofImage
                         url={handoverDetails.handover_proof_url}
-                        label="Signed Handover Document"
+                        label="Handover Photo"
                       />
                     </div>
                   </div>

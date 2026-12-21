@@ -125,8 +125,8 @@ type Detail = {
   vehicle_seat_capacity: number;
   owner: string;
   body_type: string;
-  rc_valid_till: string;
-  insurance_valid_till: string;
+  rc_valid_till: string | null;
+  insurance_valid_till: string | null;
   deposit_amount: number;
   commission_percentage: number;
   delivery_rate: number;
