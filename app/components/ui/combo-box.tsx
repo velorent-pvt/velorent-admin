@@ -22,6 +22,9 @@ type ComboOption = {
   [key: string]: any;
 };
 
+/** Rows drawn at once; searching narrows longer lists. */
+const MAX_VISIBLE = 50;
+
 interface ComboBoxProps {
   options: ComboOption[];
   value: string | undefined;
@@ -40,6 +43,12 @@ export function ComboBox({
   className,
 }: ComboBoxProps) {
   const [open, setOpen] = React.useState(false);
+  const [search, setSearch] = React.useState("");
+
+  const query = search.trim().toLowerCase();
+  const visible = options
+    .filter((option) => option.label.toLowerCase().includes(query))
+    .slice(0, MAX_VISIBLE);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -50,23 +59,31 @@ export function ComboBox({
           aria-expanded={open}
           className={cn("justify-between rounded-none", className)}
         >
-          {value ? options.find((o) => o.value === value)?.label : placeholder}
+          <span className="truncate">
+            {options.find((o) => o.value === value)?.label ?? placeholder}
+          </span>
           <ChevronsUpDown className="opacity-50" />
         </Button>
       </PopoverTrigger>
 
-      <PopoverContent className="w-full p-0">
-        <Command>
-          <CommandInput placeholder={searchPlaceholder} className="h-9" />
+      <PopoverContent className="w-(--radix-popover-trigger-width) p-0">
+        <Command shouldFilter={false}>
+          <CommandInput
+            placeholder={searchPlaceholder}
+            className="h-9"
+            value={search}
+            onValueChange={setSearch}
+          />
           <CommandList>
             <CommandEmpty>No item found.</CommandEmpty>
             <CommandGroup>
-              {options.map((option) => (
+              {visible.map((option) => (
                 <CommandItem
                   key={option.value}
                   value={option.value}
-                  onSelect={(currentValue) => {
-                    onChange(currentValue);
+                  onSelect={() => {
+                    onChange(option.value);
+                    setSearch("");
                     setOpen(false);
                   }}
                 >

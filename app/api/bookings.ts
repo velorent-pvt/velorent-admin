@@ -36,6 +36,10 @@ export type AdminBooking = {
   handover_otp?: string | null;
   return_otp?: string | null;
   status: BookingStatus;
+  /** "dealer": made by an admin at a discounted price, paid outside the app. */
+  booking_source: "app" | "dealer";
+  /** A successful payment is recorded. Only loaded by getAllBookings. */
+  payment_received?: boolean;
   /** Lease agreement PDF made by the backend; null for bookings before it existed. */
   agreement_status: "pending" | "generating" | "ready" | "failed" | null;
   agreement_path: string | null;
@@ -86,6 +90,7 @@ export type AssignableCar = {
   host_id: string;
   registration_number: string;
   hourly_price: number;
+  commission_percentage: number;
   name: string;
   image_url?: string;
 };
@@ -157,6 +162,10 @@ function mapBookingRowToAdminBooking(row: any, profilesById: Map<string, { full_
     booking_code: String(row.id).slice(-8).toUpperCase(),
     car_id: String(row.car_id),
     status: (row.status || "pending") as AdminBooking["status"],
+    booking_source: row.booking_source === "dealer" ? "dealer" : "app",
+    payment_received: Array.isArray(row.payments)
+      ? row.payments.some((payment: any) => payment.status === "successful")
+      : undefined,
     pickup_type: (row.pickup_type || "self_pickup") as AdminBooking["pickup_type"],
     delivery_address: row.delivery_address ?? null,
     handover_otp: row.handover_otp ?? null,
@@ -237,8 +246,10 @@ export async function getAllBookings(): Promise<AdminBooking[]> {
       pickup_type,
       delivery_address,
       status,
+      booking_source,
       created_at,
       updated_at,
+      payments(status),
       car:cars(
         id,
         registration_number,
@@ -295,6 +306,7 @@ export async function getBookingById(bookingId: string): Promise<AdminBooking> {
       handover_otp,
       return_otp,
       status,
+      booking_source,
       agreement_status,
       agreement_path,
       agreement_error,
@@ -341,6 +353,44 @@ export async function updateBookingStatus(id: string, status: BookingStatus) {
   return data;
 }
 
+/** Books a car at a discounted hourly price. Returns the new booking's id. */
+export async function createDealerBooking(input: {
+  customerId: string;
+  carId: string;
+  hourlyPrice: number;
+  startTime: string;
+  endTime: string;
+  kmPackage: "limited" | "unlimited";
+}): Promise<string> {
+  const { data, error } = await supabase.rpc("create_dealer_booking" as any, {
+    p_customer_id: input.customerId,
+    p_car_id: input.carId,
+    p_hourly_price: input.hourlyPrice,
+    p_start_time: input.startTime,
+    p_end_time: input.endTime,
+    p_km_package: input.kmPackage,
+  });
+  if (error) throw error;
+  return String(data);
+}
+
+export const DEALER_PAYMENT_METHODS = {
+  cash: "Cash",
+  upi: "UPI",
+  bank_transfer: "Bank transfer",
+} as const;
+export type DealerPaymentMethod = keyof typeof DEALER_PAYMENT_METHODS;
+
+/** Marks a dealer booking paid by the given method, or pending with null. */
+export async function setDealerPayment(bookingId: string, method: DealerPaymentMethod | null) {
+  const { error } = await supabase.rpc("set_dealer_payment" as any, {
+    p_booking_id: bookingId,
+    p_received: method !== null,
+    p_method: method,
+  });
+  if (error) throw error;
+}
+
 export async function extendBookingAdmin(bookingId: string, endTime: string) {
   const { data, error } = await supabase.rpc("extend_booking_admin", {
     p_booking_id: bookingId,
@@ -362,7 +412,7 @@ export async function changeBookingCarAdmin(bookingId: string, carId: string) {
 export async function getAssignableCars(): Promise<AssignableCar[]> {
   const { data, error } = await supabase
     .from("cars")
-    .select("id, host_id, registration_number, hourly_price, car_brands(name), car_models(name), car_images(image_url, is_primary)")
+    .select("id, host_id, registration_number, hourly_price, commission_percentage, car_brands(name), car_models(name), car_images(image_url, is_primary)")
     .eq("is_verified", true)
     .eq("is_active", true)
     .order("registration_number");
@@ -374,6 +424,7 @@ export async function getAssignableCars(): Promise<AssignableCar[]> {
     host_id: String(car.host_id),
     registration_number: String(car.registration_number ?? "-"),
     hourly_price: normalizeMoney(car.hourly_price),
+    commission_percentage: normalizeMoney(car.commission_percentage),
     name: `${firstName(car.car_brands)} ${firstName(car.car_models)}`.trim() || "Unnamed car",
     image_url:
       car.car_images?.find((image: any) => image.is_primary)?.image_url ??
@@ -404,36 +455,6 @@ export async function updateDepositStatusAdmin(bookingId: string, depositStatus:
     .from("bookings")
     .update({ deposit_status: depositStatus, updated_at: new Date().toISOString() })
     .eq("id", bookingId);
-
-  if (error) throw error;
-}
-
-export async function markBookingPaymentRefundedAdmin(bookingId: string, refundAmount?: number) {
-  const { data: latestPayment, error: fetchError } = await supabase
-    .from("payments")
-    .select("id")
-    .eq("booking_id", bookingId)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (fetchError) throw fetchError;
-  if (!latestPayment?.id) throw new Error("No payment found for this booking");
-
-  const payload: Record<string, unknown> = {
-    status: "refunded",
-    updated_at: new Date().toISOString(),
-  };
-
-  if (typeof refundAmount === "number" && Number.isFinite(refundAmount)) {
-    if (refundAmount < 0) throw new Error("Refund amount cannot be negative");
-    payload.amount = refundAmount;
-  }
-
-  const { error } = await supabase
-    .from("payments")
-    .update(payload)
-    .eq("id", latestPayment.id);
 
   if (error) throw error;
 }

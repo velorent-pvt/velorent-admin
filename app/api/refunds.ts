@@ -1,7 +1,11 @@
 import { supabase } from "~/lib/supabase";
 
 export type RefundStatus = "initiated" | "processing" | "completed";
-export type RefundReason = "customer_cancelled" | "host_rejected" | "admin_cancelled";
+export type RefundReason = 
+  | "customer_cancelled"
+  | "host_rejected"
+  | "admin_cancelled"
+  | "deposit_refund";
 
 export type AdminRefund = {
   id: string;
@@ -33,6 +37,7 @@ export const REFUND_REASON_LABEL: Record<RefundReason, string> = {
   customer_cancelled: "Customer cancelled",
   host_rejected: "Host rejected",
   admin_cancelled: "Admin cancelled",
+  deposit_refund: "Deposit after trip",
 };
 
 export const REFUND_STATUS_LABEL: Record<RefundStatus, string> = {
@@ -92,6 +97,42 @@ export async function getRefundForBooking(bookingId: string): Promise<AdminRefun
     .maybeSingle();
   if (error) throw error;
   return data ? normalizeRefund(data) : null;
+}
+
+/** For a cancelled booking that never got a refund record. */
+export async function createMissingRefund(
+  bookingId: string,
+  reason: Exclude<RefundReason, "deposit_refund">,
+) {
+  const { error } = await supabase.rpc("create_missing_refund_admin" as any, {
+    p_booking_id: bookingId,
+    p_reason: reason,
+  });
+  if (error) throw error;
+}
+
+/**
+ * Sets how much of the deposit goes back after trip charges. With nothing
+ * left to refund, the record is closed and the deposit becomes forfeited.
+ * The payout itself is recorded later with updateRefund.
+ */
+export async function settleDepositRefund(bookingId: string, refundAmount: number) {
+  const amount = Number(Math.max(0, refundAmount).toFixed(2));
+  const { data, error } = await supabase
+    .from("booking_refunds")
+    .update({
+      refund_amount: amount,
+      ...(amount === 0 ? { status: "completed" } : {}),
+    })
+    .eq("booking_id", bookingId)
+    .eq("reason", "deposit_refund")
+    .neq("status", "completed")
+    .select("id");
+
+  if (error) throw error;
+  if (!data?.length) {
+    throw new Error("No open deposit refund found for this booking.");
+  }
 }
 
 /** The bank account the customer saved in the app, to pay the refund into. */

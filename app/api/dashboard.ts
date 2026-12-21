@@ -86,10 +86,15 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
       query.eq("role_id", ROLE_HOST).gte("created_at", newStart.toISOString()),
     ),
     getCount("bookings", (query) => query.gte("created_at", newStart.toISOString())),
-    supabase.from("payments").select("amount").eq("status", "successful"),
+    // Revenue kept = paid minus refunded (refunded payments still count
+    // any part that wasn't returned).
     supabase
       .from("payments")
-      .select("amount, status, created_at")
+      .select("amount, refunded_amount")
+      .in("status", ["successful", "refunded"]),
+    supabase
+      .from("payments")
+      .select("amount, refunded_amount, status, created_at")
       .gte("created_at", chartStart.toISOString())
       .order("created_at", { ascending: true }),
   ]);
@@ -97,8 +102,11 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
   if (successfulPaymentsForVolume.error) throw successfulPaymentsForVolume.error;
   if (paymentRowsForChart.error) throw paymentRowsForChart.error;
 
+  const netAmount = (row: any) =>
+    Math.max(0, toNumber(row.amount) - toNumber(row.refunded_amount));
+
   const paymentVolume = ((successfulPaymentsForVolume.data as any[]) ?? []).reduce(
-    (sum, row) => sum + toNumber(row.amount),
+    (sum, row) => sum + netAmount(row),
     0,
   );
 
@@ -110,10 +118,11 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
   }
 
   for (const row of (paymentRowsForChart.data as any[]) ?? []) {
-    if (String(row.status ?? "") !== "successful") continue;
+    const status = String(row.status ?? "");
+    if (status !== "successful" && status !== "refunded") continue;
     const dayKey = toISODate(new Date(String(row.created_at)));
     if (!chartMap.has(dayKey)) continue;
-    chartMap.set(dayKey, (chartMap.get(dayKey) ?? 0) + toNumber(row.amount));
+    chartMap.set(dayKey, (chartMap.get(dayKey) ?? 0) + netAmount(row));
   }
 
   return {

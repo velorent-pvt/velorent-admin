@@ -38,6 +38,7 @@ export default [
     route("hosts", "routes/hosts/index.tsx"),
 
     route("bookings", "routes/bookings/index.tsx"),
+    route("dealer-booking", "routes/bookings/dealer.tsx"),
     route("bookings/:id", "routes/bookings/detail.tsx"),
     route("disputes", "routes/disputes/index.tsx"),
     route("disputes/:id", "routes/disputes/detail.tsx"),
@@ -45,6 +46,7 @@ export default [
     route("payments/customer-refund", "routes/payments/customer-refund.tsx"),
     route("payments/customer-deposit", "routes/payments/customer-deposit.tsx"),
     route("payments/host-payout", "routes/payments/host-payout.tsx"),
+    route("payments/issues", "routes/payments/payment-issues.tsx"),
 
     route("coupons", "routes/coupons/index.tsx"),
     route("coupons/new", "routes/coupons/add.tsx"),

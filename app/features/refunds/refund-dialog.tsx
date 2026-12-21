@@ -104,9 +104,20 @@ export function RefundDialog({
           <Detail label="Customer" value={refund.customer_name} />
           <Detail label="Phone" value={refund.customer_phone} />
           <Detail label="Reason" value={REFUND_REASON_LABEL[refund.reason]} />
-          <Detail label="Paid" value={formatInr(refund.amount_paid)} />
+          <Detail
+            label={refund.reason === "deposit_refund" ? "Deposit paid" : "Paid"}
+            value={formatInr(refund.amount_paid)}
+          />
           {refund.cancellation_charge > 0 && (
-            <Detail label="Cancellation charge" value={formatInr(refund.cancellation_charge)} />
+            <Detail
+              label={refund.reason === "deposit_refund" ? "Trip charges" : "Cancellation charge"}
+              value={formatInr(refund.cancellation_charge)}
+            />
+          )}
+          {refund.reason === "deposit_refund" && refund.status === "initiated" && (
+            <p className="text-sm text-amber-700">
+              Check the booking&apos;s Settlement for trip charges before paying.
+            </p>
           )}
         </div>
 

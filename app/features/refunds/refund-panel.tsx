@@ -1,26 +1,62 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { toast } from "sonner";
 
-import { getRefundForBooking, REFUND_REASON_LABEL, REFUND_STATUS_LABEL } from "~/api/refunds";
+import {
+  createMissingRefund,
+  getRefundForBooking,
+  REFUND_REASON_LABEL,
+  REFUND_STATUS_LABEL,
+} from "~/api/refunds";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "~/components/ui/card";
 import { formatInr, RefundDialog, REFUND_STATUS_CLASS } from "./refund-dialog";
 
-/** Refund for a cancelled or rejected booking, with the manual update dialog. */
-export function RefundPanel({ bookingId }: { bookingId: string }) {
+/**
+ * Cancellation or deposit refund for a booking, with the manual update dialog.
+ * A cancelled booking without a refund record can get one here; a completed
+ * one without a cash deposit shows nothing.
+ */
+export function RefundPanel({
+  bookingId,
+  bookingStatus,
+}: {
+  bookingId: string;
+  bookingStatus: string;
+}) {
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const { data: refund, isLoading } = useQuery({
     queryKey: ["refund", bookingId],
     queryFn: () => getRefundForBooking(bookingId),
   });
 
-  if (isLoading) return null;
+  const { mutate: create, isPending: creating } = useMutation({
+    mutationFn: (reason: Parameters<typeof createMissingRefund>[1]) =>
+      createMissingRefund(bookingId, reason),
+    onSuccess: () => {
+      toast.success("Refund created.");
+      queryClient.invalidateQueries({ queryKey: ["refund", bookingId] });
+      queryClient.invalidateQueries({ queryKey: ["refunds"] });
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  if (isLoading || (!refund && bookingStatus === "completed")) return null;
+
+  const isDeposit = refund?.reason === "deposit_refund";
+  const missingReasons =
+    bookingStatus === "rejected"
+      ? (["host_rejected"] as const)
+      : (["customer_cancelled", "admin_cancelled"] as const);
 
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between space-y-0">
-        <CardTitle className="text-base">Customer refund</CardTitle>
+        <CardTitle className="text-base">
+          {isDeposit ? "Deposit refund" : "Customer refund"}
+        </CardTitle>
         {refund && (
           <Badge className={REFUND_STATUS_CLASS[refund.status]}>
             {REFUND_STATUS_LABEL[refund.status]}
@@ -29,9 +65,22 @@ export function RefundPanel({ bookingId }: { bookingId: string }) {
       </CardHeader>
       <CardContent className="space-y-3">
         {!refund ? (
-          <p className="text-sm text-muted-foreground">
-            No refund is due for this booking.
-          </p>
+          <>
+            <p className="text-sm text-muted-foreground">
+              No refund recorded. If the customer is owed one, create it here.
+            </p>
+            {missingReasons.map((reason) => (
+              <Button
+                key={reason}
+                className="w-full"
+                variant="outline"
+                disabled={creating}
+                onClick={() => create(reason)}
+              >
+                Create refund: {REFUND_REASON_LABEL[reason].toLowerCase()}
+              </Button>
+            ))}
+          </>
         ) : (
           <>
             <div className="space-y-1 text-sm">
@@ -40,12 +89,16 @@ export function RefundPanel({ bookingId }: { bookingId: string }) {
                 <span>{REFUND_REASON_LABEL[refund.reason]}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Paid</span>
+                <span className="text-muted-foreground">
+                  {isDeposit ? "Deposit paid" : "Paid"}
+                </span>
                 <span>{formatInr(refund.amount_paid)}</span>
               </div>
               {refund.cancellation_charge > 0 && (
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Cancellation charge</span>
+                  <span className="text-muted-foreground">
+                    {isDeposit ? "Trip charges" : "Cancellation charge"}
+                  </span>
                   <span>{formatInr(refund.cancellation_charge)}</span>
                 </div>
               )}
