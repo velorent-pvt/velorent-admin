@@ -47,7 +47,7 @@ export default function Page() {
   return (
     <SidebarProvider>
       <AppSidebar />
-      <SidebarInset>
+      <SidebarInset className="min-w-0">
         <header className="bg-card border-b">
           <div className="max-w-7xl mx-auto p-4 md:p-6 flex h-16 shrink-0 items-center gap-2">
             <SidebarTrigger className="-ml-1" />

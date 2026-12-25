@@ -31,7 +31,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "~/components/ui/select";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
@@ -72,6 +72,8 @@ interface DataTableProps<TData, TValue> {
   filters?: DataTableFilter[];
   hiddenColumns?: string[];
   paginationKey?: string;
+  /** Shows each row as this card below the xl breakpoint, where a wide table doesn't fit. */
+  renderCard?: (row: TData) => ReactNode;
 }
 
 export function DataTable<TData, TValue>({
@@ -91,6 +93,7 @@ export function DataTable<TData, TValue>({
   filters = [],
   hiddenColumns = [],
   paginationKey = title,
+  renderCard,
 }: DataTableProps<TData, TValue>) {
   const [searchParams, setSearchParams] = useSearchParams();
   const pageKey = `table.${paginationKey}.page`;
@@ -273,6 +276,23 @@ export function DataTable<TData, TValue>({
         </div>
       )}
 
+      {renderCard && (
+        <div className="my-6 grid gap-3 xl:hidden">
+          {table.getRowModel().rows.length ? (
+            table.getRowModel().rows.map((row) => (
+              <div key={row.id} className="rounded-lg border bg-card p-4">
+                {renderCard(row.original)}
+              </div>
+            ))
+          ) : (
+            <div className="rounded-lg border bg-card py-10 text-center text-sm text-muted-foreground">
+              No results found
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className={renderCard ? "hidden xl:block" : undefined}>
       <Table className="my-6">
         <TableHeader>
           {table.getHeaderGroups().map((headerGroup) => (
@@ -323,6 +343,7 @@ export function DataTable<TData, TValue>({
           )}
         </TableBody>
       </Table>
+      </div>
 
       {showPagination &&
         (table.getPageCount() > 1 || showPageSizeSelector) && (
