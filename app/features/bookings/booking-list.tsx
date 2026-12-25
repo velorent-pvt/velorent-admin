@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { getAllBookings, type AdminBooking } from "~/api/bookings";
+import { getAllBookings, type AdminBooking, type BookingStatus } from "~/api/bookings";
 import { Loader } from "~/components/shared/Loader";
 import { DataTable } from "~/components/ui/data-table";
-import { bookingColumns } from "./columns";
+import { BookingCard, bookingColumns, isReturnOverdue } from "./columns";
 import { Input } from "~/components/ui/input";
 import { Button } from "~/components/ui/button";
 import {
@@ -18,20 +18,40 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "~/components/ui/popover";
-import { SlidersHorizontal, X } from "lucide-react";
+import { Search, SlidersHorizontal, X } from "lucide-react";
 import { DatePicker } from "~/components/ui/date-picker";
+import { Tabs, TabsList, TabsTrigger } from "~/components/ui/tabs";
+
+type StatusTab = "all" | "overdue" | BookingStatus;
+
+const STATUS_TABS: { value: StatusTab; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "pending", label: "Pending" },
+  { value: "confirmed", label: "Confirmed" },
+  { value: "ongoing", label: "Ongoing" },
+  { value: "overdue", label: "Return overdue" },
+  { value: "completed", label: "Completed" },
+  { value: "cancelled", label: "Cancelled" },
+  { value: "rejected", label: "Rejected" },
+];
+
+function matchesStatus(booking: AdminBooking, tab: StatusTab) {
+  if (tab === "all") return true;
+  if (tab === "overdue") return isReturnOverdue(booking);
+  return booking.status === tab;
+}
 
 type SortColumn = "created_at" | "start_time" | "total_amount" | "total_hours";
 type SortDir = "asc" | "desc";
 
 export function BookingsList() {
-  const { data: bookings, isLoading } = useQuery({
+  const { data: bookings, isLoading, isError, refetch } = useQuery({
     queryKey: ["admin_bookings"],
     queryFn: getAllBookings,
   });
 
   const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("all");
+  const [status, setStatus] = useState<StatusTab>("all");
   const [depositStatus, setDepositStatus] = useState("all");
   const [minAmount, setMinAmount] = useState("");
   const [maxAmount, setMaxAmount] = useState("");
@@ -52,11 +72,12 @@ export function BookingsList() {
           b.car_name.toLowerCase().includes(q) ||
           b.registration_number.toLowerCase().includes(q) ||
           b.customer_name.toLowerCase().includes(q) ||
+          (b.customer?.phone ?? "").includes(q) ||
           b.host_name.toLowerCase().includes(q);
         if (!match) return false;
       }
 
-      if (status !== "all" && b.status !== status) return false;
+      if (!matchesStatus(b, status)) return false;
       if (depositStatus !== "all" && b.deposit_status !== depositStatus) return false;
 
       if (minAmount !== "" && b.total_amount < Number(minAmount)) return false;
@@ -95,7 +116,6 @@ export function BookingsList() {
   }, [items, search, status, depositStatus, minAmount, maxAmount, dateFrom, dateTo, sortColumn, sortDir]);
 
   const activeFilterCount = [
-    status !== "all",
     depositStatus !== "all",
     minAmount !== "",
     maxAmount !== "",
@@ -104,7 +124,6 @@ export function BookingsList() {
   ].filter(Boolean).length;
 
   function clearFilters() {
-    setStatus("all");
     setDepositStatus("all");
     setMinAmount("");
     setMaxAmount("");
@@ -114,19 +133,41 @@ export function BookingsList() {
 
   if (isLoading) return <Loader />;
 
+  if (isError && !bookings) {
+    return (
+      <div className="flex flex-col items-center gap-3 rounded-lg border bg-card py-12 text-sm">
+        <p>Could not load bookings.</p>
+        <Button size="sm" variant="outline" onClick={() => refetch()}>
+          Try again
+        </Button>
+      </div>
+    );
+  }
+
+  // Skip empty tabs, but keep the open one.
+  const tabs = STATUS_TABS.map((tab) => ({
+    ...tab,
+    count: items.filter((b) => matchesStatus(b, tab.value)).length,
+  })).filter((tab) => tab.value === "all" || tab.value === status || tab.count > 0);
+
   return (
     <div>
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-3xl font-bold">Bookings</h1>
+      <div className="flex flex-col gap-3 mb-4 md:flex-row md:items-center md:justify-between">
+        <h1 className="text-2xl font-semibold">Bookings</h1>
 
         <div className="flex items-center gap-2">
           {/* Search */}
-          <Input
-            placeholder="Search booking, car, customer..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-[220px] bg-card"
-          />
+          <div className="relative min-w-0 flex-1 md:w-72 md:flex-none">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              placeholder="Booking, car, name or phone"
+              aria-label="Search bookings"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="bg-card pl-9"
+            />
+          </div>
 
           {/* Filters Popover */}
           <Popover>
@@ -157,27 +198,6 @@ export function BookingsList() {
               </div>
 
               <div className="space-y-4">
-                {/* Booking Status */}
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                    Booking Status
-                  </label>
-                  <Select value={status} onValueChange={setStatus}>
-                    <SelectTrigger className="bg-card w-full">
-                      <SelectValue placeholder="All Statuses" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Statuses</SelectItem>
-                      <SelectItem value="pending">Pending</SelectItem>
-                      <SelectItem value="confirmed">Confirmed</SelectItem>
-                      <SelectItem value="ongoing">Ongoing</SelectItem>
-                      <SelectItem value="completed">Completed</SelectItem>
-                      <SelectItem value="cancelled">Cancelled</SelectItem>
-                      <SelectItem value="rejected">Rejected</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
                 {/* Deposit Status */}
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
@@ -284,11 +304,26 @@ export function BookingsList() {
         </div>
       </div>
 
+      <Tabs
+        value={status}
+        onValueChange={(value) => setStatus(value as StatusTab)}
+        className="max-w-full overflow-x-auto"
+      >
+        <TabsList>
+          {tabs.map((tab) => (
+            <TabsTrigger key={tab.value} value={tab.value}>
+              {tab.label} ({tab.count})
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
+
       <DataTable
         data={processedBookings}
         columns={bookingColumns}
         title="Bookings"
         showHeader={false}
+        renderCard={(booking) => <BookingCard booking={booking} />}
       />
     </div>
   );
